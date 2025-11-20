@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IA Overwrite Sandbox | Kimi “a huevo”</title>
+
+  <!-- Puter SDK -->
+  <script src="https://js.puter.com/v2/"></script>
+
+  <style>
+    :root {
+      --bg: #0f172a; --card:#111827; --text:#e5e7eb; --muted:#94a3b8; --accent:#60a5fa; --danger:#ef4444; --ok:#10b981;
+      --border:#334155;
+    }
+    * { box-sizing:border-box }
+    body {
+      margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Inter, sans-serif;
+      background:linear-gradient(160deg,#0b1220,#0f172a 50%,#0b1220); color:var(--text);
+    }
+    header { padding:26px 20px; border-bottom:1px solid var(--border); background: rgba(17,24,39,.6); backdrop-filter: blur(8px); position: sticky; top:0; z-index: 9; }
+    h1 { margin:0; font-size:1.4rem; letter-spacing:.02em }
+    .container { max-width: 960px; margin: 20px auto; padding: 0 20px; }
+    .card {
+      background: linear-gradient(180deg, rgba(255,255,255,.03), rgba(0,0,0,.02));
+      border:1px solid rgba(255,255,255,.06); border-radius:12px; padding:16px; box-shadow: 0 10px 24px rgba(0,0,0,.35);
+    }
+    textarea, input[type="text"] {
+      width:100%; padding:12px 14px; border-radius:10px; border:1px solid var(--border);
+      background:#0b1020; color:var(--text); font-size:.95rem; outline:none;
+    }
+    textarea { min-height: 140px; resize: vertical; }
+    .row { display:flex; gap:12px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      appearance:none; border:1px solid var(--border); background:#0b1020; color:var(--text);
+      padding:10px 16px; border-radius:10px; cursor:pointer; font-weight:600; transition: .2s;
+    }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color:#0b1020 }
+    .btn.danger  { background: var(--danger); border-color: var(--danger); color:#fff }
+    .btn.ok      { background: var(--ok); border-color: var(--ok); color:#0b1020 }
+    .btn:hover { transform: translateY(-1px); filter: brightness(1.1) }
+    .muted { color: var(--muted); font-size:.9rem }
+    .status { margin-top:10px; font-size:.9rem; color:var(--muted) }
+    .footer { text-align:center; padding:24px; color:var(--muted) }
+
+    .preview {
+      white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      background:#0b1020; border:1px dashed var(--border); border-radius:10px; padding:12px; color:#cbd5e1;
+      max-height: 260px; overflow:auto;
+    }
+    label.switch { display:flex; align-items:center; gap:8px; cursor:pointer; }
+    label.switch input { transform: translateY(1px); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Overwrite Sandbox — que la IA pinte todo el body “a huevo”</h1>
+    <div class="muted">Recarga la página para volver al estado original si algo se rompe.</div>
+  </header>
+
+  <div class="container">
+    <div class="card" style="margin-bottom:16px;">
+      <div class="row">
+        <div style="flex:1; min-width:280px;">
+          <label class="muted">Prompt para Kimi</label>
+          <textarea id="prompt" placeholder="Escribe lo que quieres que la IA genere. Ej: 'Crea una landing de conferencias con hero, agenda y contacto'"></textarea>
+        </div>
+      </div>
+      <div style="height:10px"></div>
+      <div class="row">
+        <button class="btn primary" id="generateBtn">Generar y sobrescribir body</button>
+        <button class="btn ok" id="previewBtn">Generar y previsualizar</button>
+        <button class="btn danger" id="resetBtn">Reset (recargar)</button>
+        <label class="switch">
+          <input type="checkbox" id="safeMode" />
+          <span class="muted">Modo “seguro” (extrae solo <html> o <body>)</span>
+        </label>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="muted" style="margin-bottom:8px">Previsualización (sin aplicar):</div>
+      <div id="preview" class="preview"></div>
+    </div>
+
+    <div class="footer">Hecho para pruebas. Al recargar, todo vuelve al HTML original.</div>
+  </div>
+
+  <script>
+    // Utilidad: timeout con Promise.race
+    function withTimeout(promise, ms = 25000) {
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('API timeout')), ms))
+      ]);
+    }
+
+    // Extraer bloque HTML si está envuelto en texto (modo “seguro”)
+    function extractHtml(raw) {
+      const htmlMatch = raw.match(/<html[\s\S]*<\/html>/i);
+      if (htmlMatch) return htmlMatch[0];
+      const bodyMatch = raw.match(/<body[\s\S]*<\/body>/i);
+      if (bodyMatch) {
+        // Si sólo hay body, envolvemos en html mínimo
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IA Output</title></head>${bodyMatch[0]}</html>`;
+      }
+      // Si no hay html/body, devolvemos tal cual
+      return raw;
+    }
+
+    // Llamada a Kimi (moonshotai/kimi-k2) esperando HTML
+    async function callKimiForHTML(userPrompt) {
+      const systemHint = `Eres una IA que genera HTML/CSS/JS completo. Devuelve SOLO el HTML (no markdown, no explicaciones). Puedes incluir CSS y JS inline.`;
+      const messages = [
+        { role: 'system', content: systemHint },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const resp = await withTimeout(puter.ai.chat({
+        model: 'moonshotai/kimi-k2',
+        messages,
+        temperature: 0.7,
+        max_tokens: 4000
+      }));
+
+      // Intentamos extraer texto de diferentes formatos
+      let raw = null;
+      if (resp?.choices?.length) {
+        raw = resp.choices[0].message?.content ?? resp.choices[0].text ?? null;
+      }
+      raw = raw ?? resp?.output_text ?? resp?.text ?? (typeof resp === 'string' ? resp : null);
+
+      if (!raw) throw new Error('La respuesta de la IA no contiene texto.');
+      return raw;
+    }
+
+    // Aplicar sobrescritura total del body
+    function overwriteBodyWith(htmlString) {
+      // NOTA: esto borra todo el DOM actual y lo reemplaza por el HTML que venga.
+      document.open();
+      document.write(htmlString);
+      document.close();
+    }
+
+    // Botones y flujo
+    const promptEl = document.getElementById('prompt');
+    const statusEl = document.getElementById('status');
+    const previewEl = document.getElementById('preview');
+    const generateBtn = document.getElementById('generateBtn');
+    const previewBtn = document.getElementById('previewBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const safeModeCb = document.getElementById('safeMode');
+
+    async function handle(action) {
+      const text = promptEl.value.trim();
+      if (!text) { statusEl.textContent = 'Escribe un prompt primero.'; return; }
+
+      statusEl.textContent = 'Consultando IA...';
+      generateBtn.disabled = true; previewBtn.disabled = true;
+
+      try {
+        const raw = await callKimiForHTML(text);
+        const finalHTML = safeModeCb.checked ? extractHtml(raw) : raw;
+
+        if (action === 'preview') {
+          previewEl.textContent = finalHTML;
+          statusEl.textContent = 'Previsualización lista. Revisa antes de aplicar.';
+        } else if (action === 'apply') {
+          overwriteBodyWith(finalHTML);
+          // A partir de aquí, el DOM es el nuevo HTML. No hay vuelta atrás salvo recargar.
+        }
+      } catch (e) {
+        console.error(e);
+        statusEl.textContent = 'Error: ' + e.message;
+      } finally {
+        generateBtn.disabled = false; previewBtn.disabled = false;
+      }
+    }
+
+    generateBtn.addEventListener('click', () => handle('apply'));
+    previewBtn.addEventListener('click', () => handle('preview'));
+    resetBtn.addEventListener('click', () => location.reload());
+  </script>
+</body>
+</html>
